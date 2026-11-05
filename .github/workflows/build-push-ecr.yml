@@ -1,0 +1,48 @@
+name: Build and push image to ECR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REGISTRY: 876128525966.dkr.ecr.ap-south-1.amazonaws.com
+  ECR_REPOSITORY: portafuse-dev-backend
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Assume AWS push role
+        uses: aws-actions/configure-aws-credentials@v5
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
+
+      - name: Build and push image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          aws ecr get-login-password --region "$AWS_REGION" |
+            docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+          tag="dev-${GITHUB_SHA::12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          image="$ECR_REGISTRY/$ECR_REPOSITORY:$tag"
+
+          docker build --platform linux/amd64 --tag "$image" .
+          docker push "$image"
+
+          echo "Published: $image"
