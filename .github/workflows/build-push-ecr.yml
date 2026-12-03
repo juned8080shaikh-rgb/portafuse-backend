@@ -1,6 +1,8 @@
-name: Build and push image to ECR
+name: Build, Scan, Push ECR & Update GitOps
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -13,10 +15,43 @@ env:
   AWS_REGION: ap-south-1
   ECR_REGISTRY: 876128525966.dkr.ecr.ap-south-1.amazonaws.com
   ECR_REPOSITORY: portafuse-dev-backend
+  GITOPS_REPO: juned8080shaikh-rgb/portafuse-gitops
 
 jobs:
-  publish:
-    if: github.ref == 'refs/heads/main'
+  test-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies and syntax-check backend
+        run: |
+          npm ci
+          for f in $(find src -name "*.js"); do node --check "$f"; done
+
+      - name: Build Docker image for security scan
+        run: docker build --platform linux/amd64 -t portafuse-backend:scan .
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@0.30.0
+        with:
+          image-ref: portafuse-backend:scan
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+  publish-and-update-gitops:
+    needs: test-and-scan
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
 
     steps:
@@ -24,14 +59,15 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
-        
+
       - name: Assume AWS push role
         uses: aws-actions/configure-aws-credentials@v5
         with:
           aws-region: ${{ env.AWS_REGION }}
           role-to-assume: ${{ vars.ECR_PUSH_ROLE_ARN }}
 
-      - name: Build and push image
+      - name: Build and push image to ECR
+        id: build
         shell: bash
         run: |
           set -euo pipefail
@@ -45,4 +81,30 @@ jobs:
           docker build --platform linux/amd64 --tag "$image" .
           docker push "$image"
 
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Published: $image"
+
+      - name: Check out GitOps repository
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ env.GITOPS_REPO }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: gitops
+
+      - name: Update dev image tags in portafuse-gitops
+        shell: bash
+        env:
+          NEW_TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd gitops
+          yq -i '.api.image.tag = strenv(NEW_TAG) | .worker.image.tag = strenv(NEW_TAG)' environments/dev/values.yaml
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if ! git diff --quiet environments/dev/values.yaml; then
+            git add environments/dev/values.yaml
+            git commit -m "chore(dev): update backend image tag to ${NEW_TAG}"
+            git push origin main
+          fi
