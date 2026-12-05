@@ -9,7 +9,7 @@ RUN npm ci --omit=dev
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
 
-ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
 ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/rds-global-bundle.pem
 
 ENV NODE_ENV=production
